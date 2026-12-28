@@ -22,45 +22,38 @@ An Nvidia card needs to be an RTX 40 series or newer, because older ones can't e
 
 You need Docker running in WSL, and an up-to-date [Nvidia driver](https://www.nvidia.com/drivers) in Windows. The Nvidia Container Toolkit isn't needed.
 
-In PowerShell, type `wsl ~` to get a Linux prompt, then paste this:
+In PowerShell:
 
-```bash
-curl -L https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.tar.gz | tar xz
+```powershell
+cd $HOME
+curl.exe -LO https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.zip
+Expand-Archive av1-transcoder.zip . -Force
 cd av1-transcoder
-cat > .env <<'EOF'
-COMPOSE_FILE=docker-compose.yml:docker-compose.windows.yml
-MEDIA_DIR=/mnt/d/Media
-TRANSCODE_DIR=/mnt/d/Transcode
-EOF
-nano .env
+copy windows.env .env
+notepad .env
 ```
 
-Change the two folders to yours. `D:\Media` is written as `/mnt/d/Media`. Save with Ctrl+O and Enter, close with Ctrl+X, then:
+Change the two folders to yours and save. `D:\Media` is written as `/mnt/d/Media`. Then start it:
 
-```bash
-docker compose up -d
+```powershell
+wsl docker compose up -d
 ```
 
-After restarting Windows, open WSL once to start it again. If it stops when you close the window, see [below](#it-stops-when-you-close-the-window).
+After restarting Windows, run that again if it doesn't start by itself. If it stops when you close the window, see [below](#it-stops-when-you-close-the-window).
 
 ### Linux
 
 You need Docker and the [Nvidia Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 
 ```bash
-curl -L https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.tar.gz | tar xz
+curl -LO https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.zip
+unzip -o av1-transcoder.zip
 cd av1-transcoder
-cat > .env <<EOF
-COMPOSE_FILE=docker-compose.yml:docker-compose.nvidia.yml
-MEDIA_DIR=/path/to/library
-TRANSCODE_DIR=/path/to/transcode
-PUID=$(id -u)
-PGID=$(id -g)
-EOF
+cp linux.env .env
 nano .env
 ```
 
-Change the two folders to yours, and start it:
+Change the two folders to yours, then start it:
 
 ```bash
 docker compose up -d
@@ -68,17 +61,11 @@ docker compose up -d
 
 ### Without an Nvidia card
 
-Leave the `COMPOSE_FILE` line out of `.env`. The CPU gives the same quality, but a film can take hours.
+Remove the `COMPOSE_FILE` line from `.env`. The CPU gives the same quality, but a film can take hours.
 
 ### Check that it works
 
-The first start takes a while, because it builds everything. Then open **http://localhost:8095**, and check which encoder it uses:
-
-```bash
-docker compose logs transcoder | grep encoder:
-```
-
-It should say `encoder: GPU`. If the card can't be used, it says `CPU`, and the web page shows why.
+The first start takes a while, because it builds everything. Then open **http://localhost:8095**. If the graphics card can't be used, the page says why, and files are converted on the CPU instead.
 
 ## Use
 
@@ -97,19 +84,13 @@ Movies/Some Film (2020).mkv
 
 They're converted from top to bottom. Each original stays where it is until the new version has passed its checks. You can change the list at any time.
 
-To add to it from the command line:
-
-```bash
-echo "TV/My Show" >> /mnt/d/Transcode/library.txt
-```
-
 ### The web page
 
 http://localhost:8095 shows progress, the queue, history and errors. **Pause** frees up the graphics card straight away, and **Resume** carries on from the same place. The page can only be opened on the same computer, as it has no login.
 
 ### Stop, start and update
 
-Run these in the `av1-transcoder` folder:
+Run these in the `av1-transcoder` folder. On Windows, put `wsl` in front.
 
 | | |
 |--|--|
@@ -117,7 +98,7 @@ Run these in the `av1-transcoder` folder:
 | Start | `docker compose up -d` |
 | See the log | `docker compose logs -f transcoder` |
 
-To update, run the `curl` command from the install steps again in the folder you ran it in before, then `docker compose up -d`. Your `.env` and history are kept.
+To update, download and unpack it again in the same place, without copying the settings file, then start it. Your settings and history are kept.
 
 ## What happens to a file
 
@@ -167,7 +148,7 @@ A file fails if parts of its picture can't be read. The best fix is a better cop
 
 ## Settings
 
-Add any of these to `.env`, then run `docker compose up -d`.
+Add any of these to `.env`, then start it again.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

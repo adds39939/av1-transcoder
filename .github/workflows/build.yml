@@ -20,8 +20,7 @@ jobs:
 
       - name: Build
         run: |
-          mkdir media transcode
-          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.windows.yml\nMEDIA_DIR=./media\nTRANSCODE_DIR=./transcode\n' > .env
+          cp windows.env .env
           docker compose build
 
       - name: Check the tools start
@@ -42,6 +41,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git archive --format=tar.gz --prefix=av1-transcoder/ -o av1-transcoder.tar.gz HEAD
-          gh release create "$GITHUB_REF_NAME" av1-transcoder.tar.gz --title "$GITHUB_REF_NAME" --notes \
-            "Follow the [install steps](https://github.com/$GITHUB_REPOSITORY#install). To update, download it into the same folder again and run \`docker compose up -d\`."
+          git archive --format=zip --prefix=av1-transcoder/ -o av1-transcoder.zip HEAD
+          gh release create "$GITHUB_REF_NAME" av1-transcoder.zip --title "$GITHUB_REF_NAME" --notes \
+            "Follow the [install steps](https://github.com/$GITHUB_REPOSITORY#install), or see [how to update](https://github.com/$GITHUB_REPOSITORY#stop-start-and-update)."
