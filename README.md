@@ -20,39 +20,9 @@ An Nvidia card needs to be an RTX 40 series or newer, because older ones can't e
 
 ### Windows
 
-Install the latest [Nvidia driver](https://www.nvidia.com/drivers) in Windows. Don't install one inside WSL.
+You need Docker running in WSL, and an up-to-date [Nvidia driver](https://www.nvidia.com/drivers) in Windows. The Nvidia Container Toolkit isn't needed.
 
-**1. Set up Docker in WSL.** Skip this if `wsl docker compose version` already works in PowerShell. Otherwise, run this in PowerShell and restart if it asks you to:
-
-```powershell
-wsl --install
-```
-
-Then open Ubuntu from the Start menu and run:
-
-```bash
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker $USER
-```
-
-**2. Keep WSL running.** Windows normally closes WSL shortly after its last window, and Docker with it. Docker Desktop doesn't need this step. In PowerShell:
-
-```powershell
-wsl --update
-notepad $HOME\.wslconfig
-```
-
-Add these lines, save, and run `wsl --shutdown`:
-
-```ini
-[general]
-instanceIdleTimeout=-1
-
-[wsl2]
-vmIdleTimeout=-1
-```
-
-**3. Download and start it.** In PowerShell, type `wsl ~` to get a Linux prompt, then paste this:
+In PowerShell, type `wsl ~` to get a Linux prompt, then paste this:
 
 ```bash
 curl -L https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.tar.gz | tar xz
@@ -71,11 +41,11 @@ Change the two folders to yours. `D:\Media` is written as `/mnt/d/Media`. Save w
 docker compose up -d
 ```
 
-After restarting Windows, open WSL once to start it again.
+After restarting Windows, open WSL once to start it again. If it stops when you close the window, see [below](#it-stops-when-you-close-the-window).
 
 ### Linux
 
-Install [Docker](https://docs.docker.com/engine/install/) and the [Nvidia Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then:
+You need Docker and the [Nvidia Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 
 ```bash
 curl -L https://github.com/adds39939/av1-transcoder/releases/latest/download/av1-transcoder.tar.gz | tar xz
@@ -217,10 +187,31 @@ The web page also has Prometheus metrics at `/metrics`.
 
 ## If something doesn't work
 
-- **It uses the CPU instead of the graphics card.** The web page shows the reason. On Windows, update the Nvidia driver, then run `wsl --update` and `wsl --shutdown` in PowerShell. `COMPOSE_FILE` in `.env` has to match your system.
-- **"bind source path does not exist".** One of the folders in `.env` is wrong, or its drive isn't connected.
-- **It stops when you close the window on Windows.** See [step 2](#windows).
-- **The conversion crashes or WSL runs out of memory.** WSL gets half of the computer's memory. Add `memory=24GB` or similar under `[wsl2]` in `.wslconfig`.
+### It uses the CPU instead of the graphics card
+
+The web page shows the reason. `COMPOSE_FILE` in `.env` has to match your system. On Windows, update the Nvidia driver, then run `wsl --update` and `wsl --shutdown` in PowerShell.
+
+### It stops when you close the window
+
+Windows closes WSL shortly after its last window, and Docker with it. This doesn't happen with Docker Desktop. To turn it off, run `wsl --update` and `notepad $HOME\.wslconfig` in PowerShell, and add:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+
+[wsl2]
+vmIdleTimeout=-1
+```
+
+Save it and run `wsl --shutdown`, then open WSL again.
+
+### "bind source path does not exist"
+
+One of the folders in `.env` is wrong, or its drive isn't connected.
+
+### It runs out of memory on Windows
+
+WSL gets half of the computer's memory. To raise that, add `memory=24GB` or similar under `[wsl2]` in the same file.
 
 ## How it's made
 
