@@ -20,7 +20,7 @@ An Nvidia card needs to be an RTX 40 series or newer, because older ones can't e
 
 ### Windows
 
-You need Docker running in WSL, and an up-to-date [Nvidia driver](https://www.nvidia.com/drivers) in Windows. The Nvidia Container Toolkit isn't needed.
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) using WSL, and an up-to-date [Nvidia driver](https://www.nvidia.com/drivers).
 
 In PowerShell:
 
@@ -36,10 +36,8 @@ notepad .env
 Change the two folders to yours and save. `D:\Media` is written as `/mnt/d/Media`. Then start it:
 
 ```powershell
-wsl docker compose up -d
+docker compose up -d
 ```
-
-After restarting Windows, run that again if it doesn't start by itself. If it stops when you close the window, see [below](#it-stops-when-you-close-the-window).
 
 ### Linux
 
@@ -61,7 +59,7 @@ docker compose up -d
 
 ### Without an Nvidia card
 
-Remove the `COMPOSE_FILE` line from `.env`. The CPU gives the same quality, but a film can take hours.
+Remove the `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` lines from `.env`. The CPU gives the same quality, but a film can take hours.
 
 ### Check that it works
 
@@ -90,7 +88,7 @@ http://localhost:8095 shows progress, the queue, history and errors. **Pause** f
 
 ### Stop, start and update
 
-Run these in the `av1-transcoder` folder. On Windows, put `wsl` in front.
+Run these in the `av1-transcoder` folder:
 
 | | |
 |--|--|
@@ -170,29 +168,22 @@ The web page also has Prometheus metrics at `/metrics`.
 
 ### It uses the CPU instead of the graphics card
 
-The web page shows the reason. `COMPOSE_FILE` in `.env` has to match your system. On Windows, update the Nvidia driver, then run `wsl --update` and `wsl --shutdown` in PowerShell.
+The web page shows the reason. On Windows, update the Nvidia driver, run `wsl --update` in PowerShell, and restart Docker Desktop.
 
-### It stops when you close the window
-
-Windows closes WSL shortly after its last window, and Docker with it. This doesn't happen with Docker Desktop. To turn it off, run `wsl --update` and `notepad $HOME\.wslconfig` in PowerShell, and add:
-
-```ini
-[general]
-instanceIdleTimeout=-1
-
-[wsl2]
-vmIdleTimeout=-1
-```
-
-Save it and run `wsl --shutdown`, then open WSL again.
+If Docker is installed inside WSL instead of with Docker Desktop, it needs the Nvidia Container Toolkit, and `WSL_LIB_DIR=/usr/lib/wsl/lib` in `.env`.
 
 ### "bind source path does not exist"
 
-One of the folders in `.env` is wrong, or its drive isn't connected.
+One of the folders in `.env` is wrong, or its drive isn't connected. On Windows, try `D:/Media` instead of `/mnt/d/Media`.
 
 ### It runs out of memory on Windows
 
-WSL gets half of the computer's memory. To raise that, add `memory=24GB` or similar under `[wsl2]` in the same file.
+WSL gets half of the computer's memory. To raise that, run `notepad $HOME\.wslconfig` in PowerShell and add the lines below. Then run `wsl --shutdown` and restart Docker Desktop.
+
+```ini
+[wsl2]
+memory=24GB
+```
 
 ## How it's made
 

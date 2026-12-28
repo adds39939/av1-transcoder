@@ -42,5 +42,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git archive --format=zip --prefix=av1-transcoder/ -o av1-transcoder.zip HEAD
-          gh release create "$GITHUB_REF_NAME" av1-transcoder.zip --title "$GITHUB_REF_NAME" --notes \
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes \
             "Follow the [install steps](https://github.com/$GITHUB_REPOSITORY#install), or see [how to update](https://github.com/$GITHUB_REPOSITORY#stop-start-and-update)."
+          gh release upload "$GITHUB_REF_NAME" av1-transcoder.zip --clobber

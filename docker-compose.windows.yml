@@ -1,18 +1,24 @@
-# An Nvidia graphics card on Windows, through WSL. WSL shares the card as /dev/dxg, and the Windows driver's libraries in
-# /usr/lib/wsl, so the Nvidia Container Toolkit isn't needed. It leaves out the libraries for video anyway.
+# An Nvidia graphics card on Windows, with Docker Desktop. It shares the card with containers, but leaves out the driver's
+# libraries for video. Windows keeps those in lxss\lib, next to the ones for WSL.
 services:
   transcoder:
     build:
       target: gpu
     environment:
       ENCODER: gpu
-      LD_LIBRARY_PATH: /usr/local/lib:/usr/lib/wsl/lib
-    devices:
-      - /dev/dxg
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+      LD_LIBRARY_PATH: /usr/local/lib:/opt/wsl-lib
     volumes:
       - type: bind
-        source: /usr/lib/wsl
-        target: /usr/lib/wsl
+        source: ${WSL_LIB_DIR:-C:/Windows/System32/lxss/lib}
+        target: /opt/wsl-lib
         read_only: true
         bind:
           create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
