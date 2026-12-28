@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Av1Transcoder/Av1Transcoder.csproj" />
+  <Project Path="Av1Transcoder.Ui/Av1Transcoder.Ui.csproj" />
+</Solution>

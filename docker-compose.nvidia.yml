@@ -1,0 +1,15 @@
+# An Nvidia graphics card on Linux. Needs the Nvidia Container Toolkit.
+services:
+  transcoder:
+    build:
+      target: gpu
+    environment:
+      ENCODER: gpu
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,0 +1,20 @@
+@using Microsoft.AspNetCore.Components.Routing
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Transcoder</title>
+    <link rel="icon" href="@Assets["icon.svg"]" type="image/svg+xml" />
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <ImportMap />
+</head>
+<body>
+    <Router AppAssembly="typeof(App).Assembly" NotFoundPage="typeof(NotFound)">
+        <Found Context="route">
+            <RouteView RouteData="route" />
+        </Found>
+    </Router>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>

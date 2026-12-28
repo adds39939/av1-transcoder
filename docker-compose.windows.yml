@@ -1,0 +1,18 @@
+# An Nvidia graphics card on Windows, through WSL. WSL shares the card as /dev/dxg, and the Windows driver's libraries in
+# /usr/lib/wsl, so the Nvidia Container Toolkit isn't needed. It leaves out the libraries for video anyway.
+services:
+  transcoder:
+    build:
+      target: gpu
+    environment:
+      ENCODER: gpu
+      LD_LIBRARY_PATH: /usr/local/lib:/usr/lib/wsl/lib
+    devices:
+      - /dev/dxg
+    volumes:
+      - type: bind
+        source: /usr/lib/wsl
+        target: /usr/lib/wsl
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,296 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject StatusReader Reader
+@inject TranscoderControl Control
+
+<main>
+    <header>
+        <h1>Transcoder</h1>
+        <div class="controls">
+            <span class="state @State.Class" role="status"><span class="dot" aria-hidden="true"></span>@State.Text</span>
+            @if (Status is not null && Snapshot.IsRunning)
+            {
+                @if (Asked != PauseMode.None)
+                {
+                    <button type="button" class="primary" @onclick="() => Ask(PauseMode.None)">@(IsFinishing ? "Don't pause" : "Resume")</button>
+                }
+                @if (Asked == PauseMode.None && Status.Current is not null)
+                {
+                    <button type="button" @onclick="() => Ask(PauseMode.AfterFile)">Pause after this file</button>
+                }
+                @if (Asked == PauseMode.None || IsFinishing)
+                {
+                    <button type="button" @onclick="() => Ask(PauseMode.Now)">@(IsFinishing ? "Pause now" : "Pause")</button>
+                }
+            }
+        </div>
+    </header>
+
+    @if (Status is null)
+    {
+        <section class="card">
+            <p class="empty">The transcoder hasn't reported in yet.</p>
+        </section>
+    }
+    else
+    {
+        @if (!Snapshot.IsRunning)
+        {
+            <p class="notice critical"><strong>Not running.</strong> The last update was @Format.Ago(Status.UpdatedAt). Everything below is from then.</p>
+        }
+
+        @if (_askFailed)
+        {
+            <p class="notice critical"><strong>That didn't work.</strong> The page can't write to the transcoder's control folder, so nothing changed.</p>
+        }
+
+        @if (Status.Waiting is { } waiting)
+        {
+            <p class="notice warning"><strong>Waiting.</strong> @waiting</p>
+        }
+
+        @foreach (var warning in Status.Warnings)
+        {
+            <p class="notice warning"><strong>Check this.</strong> @warning</p>
+        }
+
+        <section class="card now" aria-label="Now">
+            @if (Status.Current is { } job)
+            {
+                <div class="file">
+                    <h2>@Format.Name(job.Path)</h2>
+                    <p class="muted">@Format.Folder(job.Path)</p>
+                </div>
+                <div class="bar" role="progressbar" aria-label="@job.Stage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Percent(job)">
+                    <div class="fill" style="width: @(Percent(job))%"></div>
+                </div>
+                <div class="details">
+                    <span class="stage">@job.Stage@(job.Progress is null ? "" : $" {Percent(job)}%")</span>
+                    @if (Asked == PauseMode.Now)
+                    {
+                        <span>Paused, and will carry on from here</span>
+                    }
+                    else if (job.SecondsLeft is { } left)
+                    {
+                        <span>@Format.Duration(left) left</span>
+                    }
+                    @if (Asked != PauseMode.Now && job.Fps is { } fps)
+                    {
+                        <span>@fps.ToString("0") fps</span>
+                    }
+                    <span>@Format.Bytes(job.SourceBytes)</span>
+                    @if (job.Format is not null)
+                    {
+                        <span>@job.Format</span>
+                    }
+                    <span>Started @Format.Ago(job.StartedAt)</span>
+                </div>
+            }
+            else
+            {
+                <p class="empty">@(Status.QueueCount > 0 ? "Nothing is being converted right now." : "Nothing to convert. Copy files into the transcode folder, using the same folders as the library.")</p>
+            }
+        </section>
+
+        <section class="tiles" aria-label="Totals">
+            <div class="card tile">
+                <span class="label">Space saved</span>
+                <span class="value">@Format.Bytes(Totals.SourceBytes - Totals.OutputBytes)</span>
+                <span class="muted">@(Totals.SourceBytes > 0 ? $"{100 - 100.0 * Totals.OutputBytes / Totals.SourceBytes:0}% smaller" : "Nothing converted yet")</span>
+            </div>
+            <div class="card tile">
+                <span class="label">Converted</span>
+                <span class="value">@Totals.Converted.ToString("N0")</span>
+                <span class="muted">@Totals.Moved.ToString("N0") moved unconverted</span>
+            </div>
+            <div class="card tile">
+                <span class="label">Failed</span>
+                <span class="value">@Failures.Count.ToString("N0")</span>
+                <span class="muted">@(Failures.Count == 0 ? "No problems" : "Reasons below")</span>
+            </div>
+            <div class="card tile">
+                <span class="label">Originals kept</span>
+                <span class="value">@Format.Bytes(Status.KeptOriginalsBytes)</span>
+                <span class="muted">@(Status.StopsAtLimit ? "Stops at" : "Oldest deleted after") @Format.Bytes(Status.KeepOriginalsLimitBytes)</span>
+            </div>
+        </section>
+
+        @if (Failures.Count > 0)
+        {
+            <section class="card">
+                <h2>Errors</h2>
+                @if (Failures.Any(x => x.IsDamaged))
+                {
+                    <p class="muted">Damaged files can be converted anyway, but the picture will freeze for a moment where the damage is. Only a better copy fixes it.</p>
+                }
+                <ul class="errors">
+                    @foreach (var entry in Failures.Take(_failuresShown))
+                    {
+                        <li @key="entry">
+                            <span class="mark" aria-hidden="true">!</span>
+                            <div>
+                                <strong>@Format.Name(entry.Path)</strong>
+                                <span>@Format.Sentence(entry.Reason)</span>
+                                <span class="muted">@Format.Folder(entry.Path) · @Format.Ago(entry.FinishedAt)</span>
+                                @if (Status.Current?.Path == entry.Path)
+                                {
+                                    <span class="choice">Being converted now, despite the damage.</span>
+                                }
+                                else if (entry.IsDamaged && Control.KeepsDamage(entry))
+                                {
+                                    <span class="choice">
+                                        Will be converted next, despite the damage.
+                                        <button type="button" aria-label="Cancel converting @Format.Name(entry.Path)" @onclick="() => KeepDamage(entry, false)">Cancel</button>
+                                    </span>
+                                }
+                                else if (entry.IsDamaged && Snapshot.IsRunning)
+                                {
+                                    <span class="choice">
+                                        <button type="button" aria-label="Convert anyway: @Format.Name(entry.Path)" @onclick="() => KeepDamage(entry, true)">Convert anyway</button>
+                                    </span>
+                                }
+                            </div>
+                        </li>
+                    }
+                </ul>
+                @if (Failures.Count > _failuresShown)
+                {
+                    <p><button type="button" @onclick="() => _failuresShown = int.MaxValue">Show @((Failures.Count - _failuresShown).ToString("N0")) more</button></p>
+                }
+            </section>
+        }
+
+        <section class="card">
+            <h2>Queue <span class="count">@Status.QueueCount.ToString("N0")</span></h2>
+            @if (Status.QueueCount == 0)
+            {
+                <p class="empty">No files are waiting.</p>
+            }
+            else
+            {
+                <div class="scroll">
+                    <table>
+                        <thead><tr><th>File</th><th>From</th><th class="number">Size</th></tr></thead>
+                        <tbody>
+                            @foreach (var item in Status.Queue.Take(_queueShown))
+                            {
+                                <tr @key="item.Path">
+                                    <td><span class="name">@Format.Name(item.Path)</span><span class="muted">@Format.Folder(item.Path)</span></td>
+                                    <td>@(item.FromLibrary ? "Library" : item.Ready ? "Dropped in" : "Copying in…")</td>
+                                    <td class="number">@Format.Bytes(item.Bytes)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <p class="muted">
+                    @Format.Bytes(Status.QueueBytes) in total.
+                    @if (Status.Queue.Count > _queueShown)
+                    {
+                        <button type="button" @onclick="() => _queueShown = int.MaxValue">Show more</button>
+                    }
+                    else if (Status.QueueCount > Status.Queue.Count)
+                    {
+                        @($"Showing the next {Status.Queue.Count}.")
+                    }
+                </p>
+            }
+        </section>
+
+        <section class="card">
+            <h2>History</h2>
+            <div class="filters">
+                @foreach (var (value, label) in Filters)
+                {
+                    <button type="button" aria-pressed="@((_filter == value) ? "true" : "false")" @onclick="() => Show(value)">@label</button>
+                }
+                <input type="search" name="search" placeholder="Find a file" aria-label="Find a file" @bind="_search" @bind:event="oninput" />
+            </div>
+            @if (Matches.Count == 0)
+            {
+                <p class="empty">@(Snapshot.History.Count == 0 ? "Finished files will show up here." : "No files match.")</p>
+            }
+            else
+            {
+                <div class="scroll">
+                    <table>
+                        <thead><tr><th>File</th><th>Result</th><th class="number">Before</th><th class="number">After</th><th class="number">Took</th><th class="number">Finished</th></tr></thead>
+                        <tbody>
+                            @foreach (var entry in Matches.Take(_historyShown))
+                            {
+                                <tr @key="entry">
+                                    <td><span class="name">@Format.Name(entry.Path)</span><span class="muted">@Format.Folder(entry.Path)@(entry.Format is null ? "" : $" · {entry.Format}")</span></td>
+                                    <td><span class="result @entry.Result">@Format.Result(entry)</span>@if (entry.Reason is not null)
+                                    {
+                                        <span class="muted">@Format.Sentence(entry.Reason)</span>
+                                    }</td>
+                                    <td class="number">@Format.Bytes(entry.SourceBytes)</td>
+                                    <td class="number">@(entry.OutputBytes is { } after ? Format.Bytes(after) : "–")</td>
+                                    <td class="number">@Format.Duration(entry.Seconds)</td>
+                                    <td class="number">@Format.Time(entry.FinishedAt)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (Matches.Count > _historyShown)
+                {
+                    <p><button type="button" @onclick="() => _historyShown += 100">Show more</button></p>
+                }
+            }
+        </section>
+    }
+</main>
+
+@code {
+    private static readonly (string? Value, string Label)[] Filters =
+        [(null, "All"), (Results.Converted, "Converted"), (Results.Moved, "Moved"), (Results.Failed, "Failed")];
+
+    private string? _filter;
+    private string _search = "";
+    private int _failuresShown = 10;
+    private int _queueShown = 10;
+    private int _historyShown = 25;
+    private bool _askFailed;
+
+    private Snapshot Snapshot => Reader.Current;
+    private TranscoderStatus? Status => Snapshot.Status;
+    private Totals Totals => Status!.Totals;
+
+    // Only what became of each file in the end, so one that worked the second time isn't listed.
+    private List<HistoryEntry> Failures => [.. Snapshot.History.DistinctBy(x => x.Path).Where(x => x.Result == Results.Failed)];
+
+    private List<HistoryEntry> Matches => [.. Snapshot.History.Where(x =>
+        (_filter is null || x.Result == _filter) && x.Path.Contains(_search, StringComparison.OrdinalIgnoreCase))];
+
+    // From the request rather than the transcoder's last update, so the buttons respond straight away.
+    private PauseMode Asked => Control.Pause;
+    private bool IsFinishing => Asked == PauseMode.AfterFile && Status!.Current is not null;
+
+    private (string Text, string Class) State =>
+        !Snapshot.IsRunning ? ("Not running", "critical")
+        : IsFinishing ? ("Pausing after this file", "good")
+        : Asked != PauseMode.None ? ("Paused", "warning")
+        : Status!.Waiting is not null ? ("Waiting", "warning")
+        : Status.Current is not null ? ("Working", "good")
+        : ("Idle", "");
+
+    private static int Percent(CurrentJob job) => (int)((job.Progress ?? 0) * 100);
+
+    private void Ask(PauseMode mode) => _askFailed = !Control.AskToPause(mode);
+
+    private void KeepDamage(HistoryEntry entry, bool keep) => _askFailed = !Control.AskToKeepDamage(entry, keep);
+
+    private void Show(string? filter)
+    {
+        _filter = filter;
+        _historyShown = 25;
+    }
+
+    protected override void OnInitialized() => Reader.Changed += OnChanged;
+
+    public void Dispose() => Reader.Changed -= OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+}

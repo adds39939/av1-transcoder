@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- Blazor Server can't be compiled ahead of time, so this one needs the .NET runtime in its image. -->
+    <PublishAot>false</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Av1Transcoder/Status.cs" />
+  </ItemGroup>
+
+</Project>

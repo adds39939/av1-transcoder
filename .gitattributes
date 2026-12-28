@@ -1,0 +1,7 @@
+# Everything runs in Linux containers, even when the files were checked out on Windows.
+* text=auto eol=lf
+
+# Not needed to run it, so they're left out of releases.
+.github export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore

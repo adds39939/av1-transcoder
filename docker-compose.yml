@@ -1,0 +1,83 @@
+# Converts on the CPU by itself. For an Nvidia graphics card, COMPOSE_FILE in .env adds one of these:
+#   docker-compose.windows.yml   Windows, through WSL
+#   docker-compose.nvidia.yml    Linux
+# The README has the steps, and explains every setting.
+name: av1-transcoder
+
+services:
+  transcoder:
+    build:
+      context: src
+      dockerfile: Av1Transcoder/Dockerfile
+      target: cpu
+    image: av1-transcoder
+    # So that "up" is all it takes after an update too. It only rebuilds what changed.
+    pull_policy: build
+    container_name: av1-transcoder
+    # It can replace files in the library, so nothing should be able to reach it.
+    network_mode: none
+    init: true
+    # Has to be able to write to both folders.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Gives way to everything else on the computer.
+    cpu_shares: 128
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      ENCODER: cpu
+      CRF_HIGH: ${CRF_HIGH:-}
+      CRF_STANDARD: ${CRF_STANDARD:-}
+      PRESET: ${PRESET:-8}
+      MIN_SAVING_PERCENT: ${MIN_SAVING_PERCENT:-10}
+      KEEP_ORIGINALS_GB: ${KEEP_ORIGINALS_GB:-150}
+      PAUSE_WHEN_FULL: ${PAUSE_WHEN_FULL:-false}
+      MIN_FREE_GB: ${MIN_FREE_GB:-20}
+      SETTLE_SECONDS: ${SETTLE_SECONDS:-60}
+    volumes:
+      # A typo should be an error, instead of Docker making an empty folder with that name.
+      - type: bind
+        source: ${MEDIA_DIR:?Set MEDIA_DIR in .env to the folder with your library}
+        target: /media
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRANSCODE_DIR:?Set TRANSCODE_DIR in .env to the folder to drop files into}
+        target: /transcode
+        bind:
+          create_host_path: false
+      - status:/status
+      - control:/status/control
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: src
+      dockerfile: Av1Transcoder.Ui/Dockerfile
+    image: av1-transcoder-ui
+    pull_policy: build
+    container_name: av1-transcoder-ui
+    # The same user as the transcoder, so it can ask for a pause.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Only from this computer, as there's no login.
+      - 127.0.0.1:${UI_PORT:-8095}:8080
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - status:/status:ro
+      - control:/control
+    restart: unless-stopped
+
+volumes:
+  status:
+  control:
