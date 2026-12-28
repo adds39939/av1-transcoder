@@ -3,30 +3,34 @@ using System.Globalization;
 namespace Av1Transcoder;
 
 /// <summary>
-/// Matches Dolby Vision metadata to frames by their times. Normally counting is enough, but in a damaged file some frames
-/// can't be decoded, and everything after them would get the wrong metadata.
+/// Matches Dolby Vision metadata to frames by their times. Normally counting is enough, but if a frame has no metadata, or can't
+/// be decoded because of damage, everything after it would get the wrong metadata.
 /// </summary>
 static class Rpu
 {
     /// <summary>
     /// Takes every packet's metadata out of a file. The first output has the metadata of all packets in a row, and the second
-    /// lists the time and size of each.
+    /// lists the time and size of each. The third lists all frames, including those without metadata.
     /// </summary>
-    public static string[] ExtractCommand(string source, string data, string list)
+    public static string[] ExtractCommand(string source, string data, string list, string frames)
     {
         // The decoding times made up for damaged parts can go backwards. ffmpeg would fix that by changing the real times.
-        string[] copy = ["-map", "0:V:0", "-c", "copy", "-copyinkf",
-            "-bsf:v", "setts=pts=PTS:dts=N-1000000000,hevc_mp4toannexb,filter_units=pass_types=62"];
+        const string Times = "setts=pts=PTS:dts=N-1000000000";
+        string[] all = ["-map", "0:V:0", "-c", "copy", "-copyinkf", "-bsf:v"];
+        string[] copy = [.. all, $"{Times},filter_units=pass_types=62"];
         return ["ffmpeg", "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:2", "-stats_period", "2", "-y", "-copyts",
-            "-i", source, .. copy, "-f", "data", data, .. copy, "-f", "framecrc", list];
+            "-i", source, .. copy, "-f", "data", data, .. copy, "-f", "framecrc", list, .. all, Times, "-f", "framecrc", frames];
     }
+
+    /// <summary>When each frame in a list from <see cref="ExtractCommand"/> is shown, in the order they're shown.</summary>
+    public static List<double> ReadTimes(string list) => [.. ReadPackets(list).Select(x => x.Time).Order()];
 
     /// <summary>Writes the metadata for a list of frames, in the format that dovi_tool uses for files with only that.</summary>
     /// <param name="frames">When each frame is shown.</param>
     /// <param name="neutral">Metadata made with <see cref="NeutralSettings"/>, for long stretches that have none.</param>
     /// <param name="longest">How many frames in a row can use the metadata of the one before them.</param>
-    /// <returns>How many frames got neutral metadata.</returns>
-    public static int WriteFor(IReadOnlyList<double> frames, string data, string list, string neutral, int longest, string output)
+    /// <returns>How many frames had none of their own, and how many of those got neutral metadata.</returns>
+    public static (int Missing, int Neutral) WriteFor(IReadOnlyList<double> frames, string data, string list, string neutral, int longest, string output)
     {
         var all = Read(data, list);
         if (all.Count == 0)
@@ -57,7 +61,7 @@ static class Rpu
             }
         }
 
-        return replaced;
+        return (own.Count(x => x is null), replaced);
 
         void Write(ReadOnlyMemory<byte> metadata)
         {
@@ -104,7 +108,24 @@ static class Rpu
     {
         var bytes = File.ReadAllBytes(data);
         var all = new Dictionary<long, Queue<ReadOnlyMemory<byte>>>();
-        var (start, tick) = (0, 0.0);
+        var start = 0;
+        foreach (var (time, size) in ReadPackets(list))
+        {
+            if (FindLast(bytes.AsMemory(start, size)) is { } metadata)
+            {
+                var key = Key(time);
+                (all.TryGetValue(key, out var queue) ? queue : all[key] = []).Enqueue(metadata);
+            }
+
+            start += size;
+        }
+
+        return all;
+    }
+
+    private static IEnumerable<(double Time, int Size)> ReadPackets(string list)
+    {
+        var tick = 0.0;
         foreach (var line in File.ReadLines(list))
         {
             // "#tb 0: 1/1000", and then "0, dts, pts, duration, size, checksum" for each packet.
@@ -120,17 +141,13 @@ static class Rpu
             }
 
             var fields = line.Split(',', StringSplitOptions.TrimEntries);
-            var size = int.Parse(fields[4], CultureInfo.InvariantCulture);
-            if (FindLast(bytes.AsMemory(start, size)) is { } metadata)
+            if (!long.TryParse(fields[2], CultureInfo.InvariantCulture, out var time))
             {
-                var key = Key(long.Parse(fields[2], CultureInfo.InvariantCulture) * tick);
-                (all.TryGetValue(key, out var queue) ? queue : all[key] = []).Enqueue(metadata);
+                throw new FileFailedException("doesn't say when each frame is shown, so its Dolby Vision metadata can't be matched to them");
             }
 
-            start += size;
+            yield return (time * tick, int.Parse(fields[4], CultureInfo.InvariantCulture));
         }
-
-        return all;
     }
 
     private static long Key(double seconds) => (long)Math.Round(seconds * 10_000);

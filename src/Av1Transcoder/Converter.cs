@@ -112,7 +112,7 @@ sealed partial class Converter(
     public async Task<MediaInfo> ReadEnhancementLayerAsync(string source, MediaInfo media, CancellationToken ct)
     {
         status.Stage("Checking Dolby Vision");
-        var summary = await ExtractDolbyVisionAsync(source, media, LayerMetadata, convert: false, ct);
+        var (summary, _) = await ExtractDolbyVisionAsync(source, media, LayerMetadata, convert: false, ct);
         if (!summary.Contains("FEL", StringComparison.Ordinal))
         {
             return summary.Contains("MEL", StringComparison.Ordinal)
@@ -195,22 +195,30 @@ sealed partial class Converter(
         var (json, rpu) = (Work("hdr10plus.json"), Work("dolbyvision.rpu"));
 
         var extractHdr = media.Hdr10Plus
-            ? Tools.PipeAsync(ExtractOptions(source), ["hdr10plus_tool", "extract", "-", "-o", json], ct,
-                new FfmpegReader(status, media).Read)
+            ? ExtractAsync(source, media, ["hdr10plus_tool", "extract", "-", "-o", json], ct)
             : null;
         var extractDolbyVision = media.DolbyVisionProfile is null
-            ? Task.FromResult("")
+            ? Task.FromResult(("", 0))
             : ExtractDolbyVisionAsync(source, media, rpu, convert: media.DolbyVisionProfile == 7, ct);
         await Task.WhenAll(extractHdr ?? Task.CompletedTask, extractDolbyVision);
 
         if (extractHdr is not null && !File.Exists(json))
         {
-            throw new FileFailedException($"couldn't read its HDR10+ metadata: {(await extractHdr).LastMessages}");
+            throw new FileFailedException($"couldn't read its HDR10+ metadata: {(await extractHdr).Result.LastMessages}");
         }
 
-        return new MetadataFiles(
-            media.Hdr10Plus ? json : null, media.DolbyVisionProfile is null ? null : rpu,
-            int.TryParse(DolbyVisionFrames().Match(await extractDolbyVision).Groups[1].Value, out var frames) ? frames : 0);
+        var hdr10Plus = media.Hdr10Plus ? json : null;
+        if (media.DolbyVisionProfile is null)
+        {
+            return new MetadataFiles(hdr10Plus, null, 0);
+        }
+
+        // Metadata that was added to a film later can lack a frame. An enhancement layer needs one for every frame, though.
+        var (summary, videoFrames) = await extractDolbyVision;
+        var frames = int.TryParse(DolbyVisionFrames().Match(summary).Groups[1].Value, out var found) ? found : 0;
+        return frames != videoFrames && !media.HasFullEnhancementLayer
+            ? await MatchMetadataAsync(source, media, null, ct) with { Hdr10Plus = hdr10Plus }
+            : new MetadataFiles(hdr10Plus, rpu, frames);
     }
 
     // Has to be known before the encoder starts, so this decodes the file first: once with everything that can be read,
@@ -242,7 +250,8 @@ sealed partial class Converter(
         logger.LogInformation("leaving out {garbled} garbled frames", frames.Count - _readable.Count);
     }
 
-    private async Task<MetadataFiles> MatchMetadataAsync(string source, MediaInfo media, CancellationToken ct)
+    /// <param name="readable">When the frames that will be encoded are shown. Null for all of them.</param>
+    private async Task<MetadataFiles> MatchMetadataAsync(string source, MediaInfo media, List<double>? readable, CancellationToken ct)
     {
         if (media.DolbyVisionProfile is null)
         {
@@ -250,8 +259,9 @@ sealed partial class Converter(
         }
 
         status.Stage("Reading Dolby Vision");
-        var (data, list, matched, rpu) = (Work("packets.rpu"), Work("packets.txt"), Work("matched.rpu"), Work("dolbyvision.rpu"));
-        var extract = await Tools.RunAsync(Rpu.ExtractCommand(source, data, list), ct, new FfmpegReader(status, media).Read);
+        var (data, list, all) = (Work("packets.rpu"), Work("packets.txt"), Work("packets-all.txt"));
+        var (matched, rpu) = (Work("matched.rpu"), Work("dolbyvision.rpu"));
+        var extract = await Tools.RunAsync(Rpu.ExtractCommand(source, data, list, all), ct, new FfmpegReader(status, media).Read);
         if (extract.ExitCode != 0)
         {
             throw new FileFailedException($"couldn't read its Dolby Vision metadata: {extract.LastMessages}");
@@ -266,9 +276,12 @@ sealed partial class Converter(
             throw new FileFailedException($"couldn't make Dolby Vision metadata for the damaged parts: {generate.LastMessages}");
         }
 
-        if (Rpu.WriteFor(_readable, data, list, neutral, longest: (int)media.Fps, matched) is > 0 and var replaced)
+        readable ??= Rpu.ReadTimes(all);
+        var (missing, replaced) = Rpu.WriteFor(readable, data, list, neutral, longest: (int)media.Fps, matched);
+        if (missing > 0)
         {
-            logger.LogInformation("{replaced} frames got neutral Dolby Vision metadata, because theirs is missing", replaced);
+            logger.LogInformation("frames without Dolby Vision metadata: {missing}, of which {held} got that of the frame before and {replaced} got neutral metadata",
+                missing, missing - replaced, replaced);
         }
 
         // Mode 2 turns profile 7 into 8.1, and 0 leaves it as it is.
@@ -276,7 +289,7 @@ sealed partial class Converter(
         File.WriteAllText(edit, media.DolbyVisionProfile == 7 ? "{\"mode\": 2}" : "{\"mode\": 0}");
         var convert = await Tools.RunAsync(["dovi_tool", "editor", "-i", matched, "-j", edit, "-o", rpu], ct);
         return convert.ExitCode == 0 && File.Exists(rpu)
-            ? new MetadataFiles(null, rpu, _readable.Count)
+            ? new MetadataFiles(null, rpu, readable.Count)
             : throw new FileFailedException($"couldn't convert its Dolby Vision metadata: {convert.LastMessages}");
     }
 
@@ -324,7 +337,7 @@ sealed partial class Converter(
 
     private async Task<Encoded> EncodeBareVideoAsync(string source, MediaInfo media, int crf, bool keepDamage, CancellationToken ct)
     {
-        var files = keepDamage ? await MatchMetadataAsync(source, media, ct) : await ExtractMetadataAsync(source, media, ct);
+        var files = keepDamage ? await MatchMetadataAsync(source, media, _readable, ct) : await ExtractMetadataAsync(source, media, ct);
         // Only ffmpeg says which frames it couldn't read.
         var encoded = encoder.OnGpu && Nvenc.CanDecode(media) && !keepDamage ? await DecodeOnGpuAsync(source, media, crf, files, ct) : null;
         encoded ??= await EncodeFromPipeAsync(source, media, crf, files, keepDamage, ct);
@@ -416,22 +429,43 @@ sealed partial class Converter(
         return $"{Tools.Quote([FfmpegReader.Baker, "/dev/stdin", "/dev/fd/3", LayerMetadata])} 3< <({Tools.Quote(decode)})";
     }
 
-    // Returns dovi_tool's summary. Converting turns profile 7 metadata into 8.1, which drops the enhancement layer.
-    private async Task<string> ExtractDolbyVisionAsync(string source, MediaInfo media, string rpu, bool convert, CancellationToken ct)
+    // Returns dovi_tool's summary, and how many frames of video there are. Converting turns profile 7 metadata into 8.1, which drops the enhancement layer.
+    private async Task<(string Summary, int Frames)> ExtractDolbyVisionAsync(
+        string source, MediaInfo media, string rpu, bool convert, CancellationToken ct)
     {
-        var extract = await Tools.PipeAsync(ExtractOptions(source),
-            ["dovi_tool", .. convert ? ["-m", "2"] : Array.Empty<string>(), "extract-rpu", "-", "-o", rpu], ct,
-            new FfmpegReader(status, media).Read);
+        var (extract, frames) = await ExtractAsync(
+            source, media, ["dovi_tool", .. convert ? ["-m", "2"] : Array.Empty<string>(), "extract-rpu", "-", "-o", rpu], ct);
         var info = File.Exists(rpu) ? await Tools.RunAsync(["dovi_tool", "info", "-s", rpu], ct) : extract;
         return info.ExitCode == 0 && File.Exists(rpu)
-            ? info.Output
+            ? (info.Output, frames)
             : throw new FileFailedException($"couldn't read its Dolby Vision metadata: {info.LastMessages}");
     }
 
-    private static string[] ExtractOptions(string source) =>
+    private const string ToRawVideo = "hevc_mp4toannexb";
+
+    // Leaves out markers for the end of the video, and puts the video's settings before every keyframe like the one above.
+    private const string ToRawVideoWithoutEnd = "filter_units=remove_types=36|37,dump_extra=freq=keyframe";
+
+    // Passes the video through one of the metadata tools, and counts its frames.
+    private async Task<(ToolResult Result, int Frames)> ExtractAsync(string source, MediaInfo media, string[] tool, CancellationToken ct)
+    {
+        var reader = new FfmpegReader(status, media);
+        var result = await Tools.PipeAsync(ExtractOptions(source, ToRawVideo), tool, ct, reader.Read);
+        if (reader.RefusedFrame)
+        {
+            // Some films end with a marker that was cut short, and then the last frame is refused along with it.
+            logger.LogInformation("reading the metadata again, as ffmpeg refused a frame");
+            reader = new FfmpegReader(status, media);
+            result = await Tools.PipeAsync(ExtractOptions(source, ToRawVideoWithoutEnd), tool, ct, reader.Read);
+        }
+
+        return (result, reader.Frames);
+    }
+
+    private static string[] ExtractOptions(string source, string filter) =>
     [
         "ffmpeg", "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:2", "-stats_period", "2", "-i", source,
-        "-map", "0:V:0", "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "pipe:1"
+        "-map", "0:V:0", "-c", "copy", "-bsf:v", filter, "-f", "hevc", "pipe:1"
     ];
 
     // Every decoded frame is encoded once, at the time it had in the original. ffmpeg would otherwise add or drop
@@ -671,10 +705,15 @@ sealed partial class FfmpegReader(StatusWriter status, MediaInfo media)
 {
     public const string Baker = "fel-bake";
 
-    private int _frames;
     private bool _cutOff;
 
+    /// <summary>How many frames have come out so far.</summary>
+    public int Frames { get; private set; }
+
     public int Packets { get; private set; }
+
+    /// <summary>Whether a filter couldn't make sense of a frame, and left it out.</summary>
+    public bool RefusedFrame { get; private set; }
 
     /// <summary>The first sign that the file is damaged, if there is one.</summary>
     public string? Problem { get; private set; }
@@ -693,17 +732,20 @@ sealed partial class FfmpegReader(StatusWriter status, MediaInfo media)
             return;
         }
 
+        // ffmpeg doesn't end this line, so anything can come after it.
+        RefusedFrame |= line.Contains("Error applying bitstream filters", StringComparison.Ordinal);
+
         if (Tools.IsProgress(line))
         {
             var value = line.AsSpan(line.IndexOf('=') + 1).Trim();
             if (line.StartsWith("frame=", StringComparison.Ordinal))
             {
-                int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _frames);
+                Frames = int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var frames) ? frames : 0;
             }
             else if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
                 && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var time) && time > 0)
             {
-                status.Progress((time / 1e6 - media.Start) / media.Duration, _frames);
+                status.Progress((time / 1e6 - media.Start) / media.Duration, Frames);
             }
 
             return;
