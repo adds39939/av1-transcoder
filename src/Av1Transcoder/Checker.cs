@@ -182,19 +182,24 @@ sealed partial class Checker(IOptions<Settings> options, StatusWriter status)
 
         const int Places = 5;
         var tries = 0;
+        var fromEarlier = false;
         for (var i = 0; i < Places && encoded.Frames > Places; i++)
         {
             // Halfway between two frames, because the stored times are rounded and could fall on either side.
             var frame = (int)(encoded.Frames * (i + 0.5 + 0.1 * tries) / Places);
             var at = (encoded.Times[frame - 1] + encoded.Times[frame]) / 2;
 
+            // Some files list frames as keyframes that aren't, and starting from one of those gives a garbled picture. Playing
+            // the minute before passes a real one.
+            var runUp = fromEarlier ? Math.Min(at, 60) : 0;
+
             double? likeness = null;
             const string Prepare = "format=yuv420p10le,settb=1/1000,setpts=N";
             var result = await Tools.RunAsync(
                 ["ffmpeg", "-nostdin", "-v", "info", "-nostats",
-                    "-seek_timestamp", "1", "-ss", Converter.Seconds(at + encoded.Start), "-i", source,
+                    "-seek_timestamp", "1", "-ss", Converter.Seconds(at - runUp + encoded.Start), "-i", source,
                     "-seek_timestamp", "1", "-ss", Converter.Seconds(at), "-i", output,
-                    "-lavfi", $"[0:V:0]{Prepare}[a];[1:V:0]{Prepare}[b];[a][b]psnr", "-frames:v", "24", "-an", "-f", "null", "-"],
+                    "-lavfi", $"[0:V:0]trim=start={Converter.Seconds(runUp)},{Prepare}[a];[1:V:0]{Prepare}[b];[a][b]psnr", "-frames:v", "24", "-an", "-f", "null", "-"],
                 ct, line =>
                 {
                     if (Likeness().Match(line) is { Success: true } match)
@@ -213,11 +218,18 @@ sealed partial class Checker(IOptions<Settings> options, StatusWriter status)
             if (likeness >= MinLikeness)
             {
                 tries = 0;
+                fromEarlier = false;
+            }
+            else if (!fromEarlier)
+            {
+                fromEarlier = true;
+                i--;
             }
             else if (encoded.Damage is not null && tries < 3)
             {
                 // Probably where the damage is. Starting in the middle of that decodes it differently, so look further on.
                 tries++;
+                fromEarlier = false;
                 i--;
             }
             else
